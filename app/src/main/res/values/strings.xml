@@ -122,6 +122,9 @@
     <string name="discard_output">Discard output</string>
     <string name="close_export">Close</string>
     <string name="export_filename">HiroCut_%1$d.mp4</string>
+    <string name="separate_files">One file per clip (instead of joining)</string>
+    <string name="export_clip_of">Clip %1$d of %2$d</string>
+    <string name="export_filename_clip">HiroCut_%1$d_clip%2$d.mp4</string>
     <string name="export_offline_hint">Export follows the track order · fully offline</string>
     <string name="audio_padding_notice">The container duration may include a short AAC encoder tail. Cut boundaries are checked against video frames, not the rounded player duration.</string>
     <string name="seek_back_five">Back 5 seconds</string>

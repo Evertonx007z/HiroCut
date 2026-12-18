@@ -121,6 +121,9 @@
     <string name="discard_output">丢弃成品</string>
     <string name="close_export">关闭</string>
     <string name="export_filename">HiroCut_%1$d.mp4</string>
+    <string name="separate_files">每个片段一个文件（不拼接）</string>
+    <string name="export_clip_of">片段 %1$d / %2$d</string>
+    <string name="export_filename_clip">HiroCut_%1$d_clip%2$d.mp4</string>
     <string name="export_offline_hint">按轨道顺序导出 · 完全离线</string>
     <string name="audio_padding_notice">容器时长可能包含少量 AAC 编码尾部；裁切边界按视频帧检查，不以播放器显示的总时长代替。</string>
     <string name="seek_back_five">后退 5 秒</string>

@@ -217,14 +217,14 @@ class EditorViewModel(application: Application, private val savedState: SavedSta
     }
     fun undo() { editableHistory()?.let { it.undo(); sync(EditNotice.Undone) } }
     fun redo() { editableHistory()?.let { it.redo(); sync(EditNotice.Redone) } }
-    fun prepareExport(mode: ExportMode) {
+    fun prepareExport(mode: ExportMode, separateFiles: Boolean = false) {
         cancelGesture()
         val state = mutableState.value
         if (state.loading || exports.state.value.stage != ExportStage.Idle) return
         val source = state.source ?: return
         val project = state.project ?: return
         playback.pause()
-        exports.prepare(source, project, mode)
+        exports.prepare(source, project, mode, separateFiles)
     }
     fun renderExport() = exports.render()
     fun saveExport(uri: Uri) = exports.save(uri)

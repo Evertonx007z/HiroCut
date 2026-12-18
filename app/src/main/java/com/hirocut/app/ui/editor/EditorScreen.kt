@@ -187,7 +187,7 @@ fun EditorScreen(editor: EditorUiState, playback: PlaybackState, model: EditorVi
         dismissButton = { TextButton(onClick = model::startNewProject) { Text(stringResource(R.string.start_new_project)) } },
     )
     if (chooseExport) ExportModeDialog(
-        onChoose = { mode -> chooseExport = false; model.prepareExport(mode) },
+        onChoose = { mode, separateFiles -> chooseExport = false; model.prepareExport(mode, separateFiles) },
         onDismiss = { chooseExport = false },
     )
     ExportDialogs(exportState, model)

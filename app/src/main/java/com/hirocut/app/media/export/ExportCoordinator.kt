@@ -23,6 +23,8 @@ data class ExportUiState(val stage: ExportStage = ExportStage.Initializing, val 
     val savedUri: String? = null, val recovered: Boolean = false, val incompleteDestination: Boolean = false,
     val interruptedJob: Boolean = false,
     val clipProgress: Map<String, Int> = emptyMap(), val completedClipIds: Set<String> = emptySet(), val merging: Boolean = false,
+    // Separate-files export: which clip of the queue is being rendered/saved.
+    val clipIndex: Int = 0, val clipCount: Int = 1,
     val timings: ExportTimings = ExportTimings()) {
     val locked get() = stage !in listOf(ExportStage.Idle, ExportStage.Initializing, ExportStage.Completed, ExportStage.Cancelled, ExportStage.Failed)
     val working get() = stage in listOf(ExportStage.Preparing, ExportStage.Rendering, ExportStage.Verifying, ExportStage.Saving, ExportStage.Cancelling)
@@ -38,12 +40,17 @@ class ExportCoordinator(private val context: Context) {
     private val writer = DestinationWriter(context)
     private var active: Job? = null
     private var directory: File? = null
+    // One plan per output file. Joined export has a single plan with every
+    // segment; separate-files export queues one single-segment plan per
+    // clip, rendered and saved in sequence.
+    private var queue: List<ExportPlan> = emptyList()
+    private var queueIndex = 0
     private val startup = scope.launch {
         val recovered = withContext(Dispatchers.IO) { recoverAndClean() }
         mutableState.value = recovered
     }
 
-    fun prepare(source: SourceVideo, project: EditProject, mode: ExportMode) {
+    fun prepare(source: SourceVideo, project: EditProject, mode: ExportMode, separateFiles: Boolean = false) {
         if (mutableState.value.stage != ExportStage.Idle) return
         mutableState.value = ExportUiState(stage = ExportStage.Preparing)
         active = scope.launch {
@@ -53,9 +60,14 @@ class ExportCoordinator(private val context: Context) {
                 val spec = SourceProbe(context).inspect(source, mode)
                 val probeMs = SystemClock.elapsedRealtime() - probeStart
                 val plan = ExportPlanner.build(source, project.copy(clips = project.clips.toList()), mode, spec)
+                queue = if (separateFiles && plan.segments.size > 1) {
+                    plan.segments.map { plan.copy(segments = listOf(it)) }
+                } else listOf(plan)
+                queueIndex = 0
                 val timings = ExportTimings(probeMs = probeMs, syncPointCount = spec.syncPoints.size)
-                Log.i("HiroCutPerf", "stage=probe mode=${mode.name} clips=${plan.segments.size} syncPoints=${spec.syncPoints.size} probeMs=$probeMs")
-                mutableState.value = ExportUiState(stage = ExportStage.Review, plan = plan, timings = timings)
+                Log.i("HiroCutPerf", "stage=probe mode=${mode.name} clips=${plan.segments.size} separate=${queue.size > 1} syncPoints=${spec.syncPoints.size} probeMs=$probeMs")
+                mutableState.value = ExportUiState(stage = ExportStage.Review, plan = plan, timings = timings,
+                    clipIndex = 0, clipCount = queue.size)
             } catch (cancel: CancellationException) { mutableState.value = ExportUiState(stage = ExportStage.Cancelled); throw cancel }
             catch (known: ExportFailure) { fail(known.problem, known.detail) }
             catch (_: Exception) { fail(ExportProblem.Processing, null) }
@@ -63,9 +75,16 @@ class ExportCoordinator(private val context: Context) {
     }
 
     fun render() {
-        val plan = mutableState.value.plan ?: return
         if (mutableState.value.stage != ExportStage.Review) return
-        mutableState.value = mutableState.value.copy(stage = ExportStage.Rendering, progress = null,
+        queueIndex = 0
+        renderCurrent()
+    }
+
+    private fun renderCurrent() {
+        val plan = queue.getOrNull(queueIndex) ?: return
+        mutableState.value = mutableState.value.copy(stage = ExportStage.Rendering, progress = null, plan = plan,
+            result = null, problem = null, problemDetail = null,
+            clipIndex = queueIndex, clipCount = queue.size,
             clipProgress = plan.segments.associate { it.id to 0 }, completedClipIds = emptySet(), merging = false)
         active = scope.launch {
             var success = false
@@ -135,7 +154,15 @@ class ExportCoordinator(private val context: Context) {
                 writeJournal(dir, "completed", result)
                 withContext(Dispatchers.IO) { result.file.delete() }
                 val updatedTimings = mutableState.value.timings.copy(saveMs = saveMs, outputBytes = bytes)
-                mutableState.value = mutableState.value.copy(stage = ExportStage.Completed, savedUri = uri.toString(), progress = null, timings = updatedTimings)
+                if (queueIndex + 1 < queue.size) {
+                    // Separate-files export: render the next clip right away;
+                    // it will ask for its own destination when ready.
+                    queueIndex++
+                    mutableState.value = mutableState.value.copy(savedUri = uri.toString(), progress = null, timings = updatedTimings)
+                    renderCurrent()
+                } else {
+                    mutableState.value = mutableState.value.copy(stage = ExportStage.Completed, savedUri = uri.toString(), progress = null, timings = updatedTimings)
+                }
             } catch (cancel: CancellationException) {
                 val deleted = if (acceptedEmptyTarget) withContext(NonCancellable) { writer.deleteIncomplete(uri) } else false
                 withContext(NonCancellable) { writeJournal(dir, "ready", result) }
@@ -156,6 +183,7 @@ class ExportCoordinator(private val context: Context) {
     }
     fun dismiss() {
         if (mutableState.value.working) return
+        queue = emptyList(); queueIndex = 0
         val old = directory
         if (mutableState.value.stage == ExportStage.Ready && old != null) {
             mutableState.value = mutableState.value.copy(stage = ExportStage.Cancelling)

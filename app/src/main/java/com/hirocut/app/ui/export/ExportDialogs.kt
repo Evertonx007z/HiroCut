@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -24,8 +25,9 @@ import com.hirocut.app.media.export.ExportUiState
 import com.hirocut.app.presentation.EditorViewModel
 
 @Composable
-fun ExportModeDialog(onChoose: (ExportMode) -> Unit, onDismiss: () -> Unit) {
+fun ExportModeDialog(onChoose: (ExportMode, Boolean) -> Unit, onDismiss: () -> Unit) {
     var mode by remember { mutableStateOf(ExportMode.Fast) }
+    var separateFiles by remember { mutableStateOf(false) }
     AlertDialog(onDismissRequest = onDismiss, title = { Text(stringResource(R.string.export_options)) },
         text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             ExportMode.entries.filter { it != ExportMode.Hybrid }.forEach { value ->
@@ -43,8 +45,13 @@ fun ExportModeDialog(onChoose: (ExportMode) -> Unit, onDismiss: () -> Unit) {
                 ExportMode.Hybrid -> R.string.smart_description
                 ExportMode.Precise -> R.string.precise_description
             }))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = separateFiles, onCheckedChange = { separateFiles = it },
+                    modifier = Modifier.testTag("separate-files"))
+                Text(stringResource(R.string.separate_files))
+            }
         } },
-        confirmButton = { TextButton(onClick = { onChoose(mode) }, modifier = Modifier.testTag("prepare-export")) { Text(stringResource(R.string.check_export)) } },
+        confirmButton = { TextButton(onClick = { onChoose(mode, separateFiles) }, modifier = Modifier.testTag("prepare-export")) { Text(stringResource(R.string.check_export)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } })
 }
 
@@ -110,6 +117,10 @@ fun ExportDialogs(state: ExportUiState, model: EditorViewModel) {
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            if (state.clipCount > 1 && state.stage in listOf(ExportStage.Rendering, ExportStage.Verifying, ExportStage.Ready, ExportStage.Saving)) {
+                Text(stringResource(R.string.export_clip_of, state.clipIndex + 1, state.clipCount),
+                    style = MaterialTheme.typography.labelMedium)
+            }
             if (state.stage in listOf(ExportStage.Ready, ExportStage.Completed)) state.result?.let { result ->
                 Text(stringResource(R.string.actual_duration, TimelineTime.format(result.durationMs)))
                 Text(stringResource(if (result.videoCopied) R.string.video_copied else R.string.video_encoded))
@@ -149,7 +160,9 @@ fun ExportDialogs(state: ExportUiState, model: EditorViewModel) {
         confirmButton = {
             when (state.stage) {
                 ExportStage.Review -> TextButton(onClick = model::renderExport, modifier = Modifier.testTag("render-export")) { Text(stringResource(R.string.start_export)) }
-                ExportStage.Ready -> TextButton(onClick = { savePicker.launch(context.getString(R.string.export_filename, System.currentTimeMillis())) },
+                ExportStage.Ready -> TextButton(onClick = { savePicker.launch(
+                    if (state.clipCount > 1) context.getString(R.string.export_filename_clip, System.currentTimeMillis(), state.clipIndex + 1)
+                    else context.getString(R.string.export_filename, System.currentTimeMillis())) },
                     modifier = Modifier.testTag("save-export")) { Text(stringResource(R.string.save_video)) }
                 ExportStage.Completed -> TextButton(onClick = {
                     val uri = state.savedUri ?: return@TextButton
