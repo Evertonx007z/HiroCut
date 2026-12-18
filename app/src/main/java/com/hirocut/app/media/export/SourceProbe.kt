@@ -26,26 +26,46 @@ class SourceProbe(private val context: Context) {
             val mime = video.getString(MediaFormat.KEY_MIME).orEmpty()
             val audioMime = audio?.getString(MediaFormat.KEY_MIME)
             val profile = video.int(MediaFormat.KEY_PROFILE)
-            if (video.int(MediaFormat.KEY_COLOR_TRANSFER) in listOf(MediaFormat.COLOR_TRANSFER_ST2084, MediaFormat.COLOR_TRANSFER_HLG)
-                || video.int(MediaFormat.KEY_COLOR_STANDARD) == MediaFormat.COLOR_STANDARD_BT2020
+            val transfer = video.int(MediaFormat.KEY_COLOR_TRANSFER)
+            val standard = video.int(MediaFormat.KEY_COLOR_STANDARD)
+            val hevcMain10 = mime == "video/hevc" && profile in listOf(
+                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10,
+                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus)
+            val hdr = transfer in listOf(MediaFormat.COLOR_TRANSFER_ST2084, MediaFormat.COLOR_TRANSFER_HLG)
+                || standard == MediaFormat.COLOR_STANDARD_BT2020
                 || video.containsKey(MediaFormat.KEY_HDR_STATIC_INFO)
-                || (mime == "video/hevc" && profile in listOf(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
-                    MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus))
+                || profile in listOf(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10,
+                    MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus)
+            // HEVC Main 10 (SDR or HDR) is accepted for stream-copy modes only:
+            // cutting copies the compressed samples, so no decoder is needed and
+            // the 10-bit stream plus its color metadata are preserved exactly.
+            // Precise mode re-encodes through the platform codec, which may not
+            // decode Main 10 at all, and silently converting HDR to SDR is not
+            // acceptable, so it stays rejected with an explicit message.
+            val streamCopyOnly = hevcMain10 || (mime == "video/hevc" && hdr)
+            if (streamCopyOnly && mode == ExportMode.Precise) {
+                throw ExportFailure(ExportProblem.HdrUnsupported,
+                    "video=$mime profile=$profile transfer=$transfer standard=$standard; 10-bit/HDR HEVC is stream-copy only (Fast/Smart), precise re-encoding is not offered and no silent SDR conversion was performed")
+            }
+            if (!streamCopyOnly && (hdr
                 || (mime == "video/avc" && profile in listOf(MediaCodecInfo.CodecProfileLevel.AVCProfileHigh10,
-                    MediaCodecInfo.CodecProfileLevel.AVCProfileHigh422, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh444))) {
-                throw ExportFailure(ExportProblem.HdrUnsupported, "video=$mime profile=$profile transfer=${video.int(MediaFormat.KEY_COLOR_TRANSFER)} standard=${video.int(MediaFormat.KEY_COLOR_STANDARD)}")
+                    MediaCodecInfo.CodecProfileLevel.AVCProfileHigh422, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh444)))) {
+                throw ExportFailure(ExportProblem.HdrUnsupported, "video=$mime profile=$profile transfer=$transfer standard=$standard")
             }
             if (mime !in listOf("video/avc", "video/hevc") || (audioMime != null && audioMime != "audio/mp4a-latm")) {
                 throw ExportFailure(ExportProblem.Unsupported, "video=$mime, audio=${audioMime ?: "none"}; supported audio is AAC and video is AVC/HEVC")
             }
             // Do not guess the bit depth when the extractor cannot establish the source profile.
-            if (mime == "video/hevc" && profile != MediaCodecInfo.CodecProfileLevel.HEVCProfileMain) throw ExportFailure(ExportProblem.Unsupported, "HEVC profile=$profile; v0.2 accepts Main 8-bit HEVC only")
+            if (mime == "video/hevc" && !hevcMain10 && profile != MediaCodecInfo.CodecProfileLevel.HEVCProfileMain) throw ExportFailure(ExportProblem.Unsupported, "HEVC profile=$profile; accepts Main 8-bit and Main 10 HEVC only")
             if (mime == "video/avc" && !hasEightBitAvcSps(video)) throw ExportFailure(ExportProblem.Unsupported, "AVC profile/SPS did not verify as 8-bit")
             if ((audio != null) != source.hasAudio) throw ExportFailure(ExportProblem.Unsupported, "source audio metadata does not match extractor tracks")
             val keys = mutableListOf<SyncPoint>()
-            if (mode == ExportMode.Fast) {
-                if (mime != "video/avc" || context.contentResolver.getType(Uri.parse(source.uri)) != "video/mp4") {
-                    throw ExportFailure(ExportProblem.FastUnavailable, "fast mode requires MP4 content with AVC video")
+            if (mode == ExportMode.Fast || streamCopyOnly) {
+                // Stream copy demuxes/muxes MP4 in-process; other containers
+                // (e.g. MKV) can preview but cannot be copied by this engine.
+                if (context.contentResolver.getType(Uri.parse(source.uri)) != "video/mp4") {
+                    throw ExportFailure(ExportProblem.FastUnavailable, "stream-copy modes require MP4 content; this source is ${context.contentResolver.getType(Uri.parse(source.uri)) ?: "unknown container"}")
                 }
             }
             if (mode == ExportMode.Fast || mode == ExportMode.Smart || mode == ExportMode.Hybrid) {
@@ -65,7 +85,7 @@ class SourceProbe(private val context: Context) {
                     if (size > buffer.capacity()) buffer = ByteBuffer.allocate(maxOf(size.toInt(), buffer.capacity() * 2).coerceAtMost(32 * 1024 * 1024))
                     buffer.clear()
                     val bytesRead = extractor.readSampleData(buffer, 0)
-                    keys.add(SyncPoint(time, bytesRead > 0 && containsIdr(buffer.array(), bytesRead)))
+                    keys.add(SyncPoint(time, bytesRead > 0 && containsIdr(mime, video, buffer.array(), bytesRead)))
                     previous = time
                     extractor.seekTo(time + 1000, MediaExtractor.SEEK_TO_NEXT_SYNC)
                 }
@@ -74,7 +94,8 @@ class SourceProbe(private val context: Context) {
                 video.int(MediaFormat.KEY_WIDTH), video.int(MediaFormat.KEY_HEIGHT), source.rotationDegrees,
                 video.int(MediaFormat.KEY_BIT_RATE), audio?.int(MediaFormat.KEY_BIT_RATE) ?: 0,
                 audio?.int(MediaFormat.KEY_SAMPLE_RATE) ?: 0, audio?.int(MediaFormat.KEY_CHANNEL_COUNT) ?: 0, keys,
-                video.int(MediaFormat.KEY_COLOR_STANDARD), video.int(MediaFormat.KEY_COLOR_TRANSFER), video.int(MediaFormat.KEY_COLOR_RANGE))
+                video.int(MediaFormat.KEY_COLOR_STANDARD), video.int(MediaFormat.KEY_COLOR_TRANSFER), video.int(MediaFormat.KEY_COLOR_RANGE),
+                videoProfile = profile, streamCopyOnly = streamCopyOnly)
         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
         catch (known: ExportFailure) { throw known }
         catch (_: Exception) { throw ExportFailure(ExportProblem.SourceUnreadable) }
@@ -97,7 +118,50 @@ class SourceProbe(private val context: Context) {
         return false
     }
 
-    private fun containsIdr(bytes: ByteArray, size: Int): Boolean {
+    private fun containsIdr(mime: String, format: MediaFormat, bytes: ByteArray, size: Int): Boolean {
+        if (mime == "video/hevc") return containsHevcIdr(format, bytes, size)
+        return containsAvcIdr(bytes, size)
+    }
+
+    /**
+     * HEVC samples in MP4 are length-prefixed NAL units (length size from the
+     * hvcC record in csd-0, usually 4 bytes); Annex-B start codes are also
+     * accepted. Only IDR pictures (NAL types 19/20) count as safe copy starts:
+     * BLA/CRA are IRAP but may reference pictures before the cut (open GOP).
+     */
+    private fun containsHevcIdr(format: MediaFormat, bytes: ByteArray, size: Int): Boolean {
+        fun isIdrAt(offset: Int): Boolean =
+            offset in 0 until size && ((bytes[offset].toInt() and 0x7E) shr 1) in 19..20
+        // Annex-B: 00 00 01 or 00 00 00 01 start codes.
+        var annexB = false
+        for (i in 0 until size - 3) {
+            if (bytes[i] == 0.toByte() && bytes[i + 1] == 0.toByte() && bytes[i + 2] == 1.toByte()) {
+                annexB = true
+                if (isIdrAt(i + 3)) return true
+            } else if (i + 4 < size && bytes[i] == 0.toByte() && bytes[i + 1] == 0.toByte()
+                && bytes[i + 2] == 0.toByte() && bytes[i + 3] == 1.toByte()) {
+                annexB = true
+                if (isIdrAt(i + 4)) return true
+            }
+        }
+        if (annexB) return false
+        // Length-prefixed: hvcC byte 21, low two bits are lengthSizeMinusOne.
+        val csd = format.getByteBuffer("csd-0")?.duplicate()
+        val lengthSize = if (csd != null && csd.remaining() > 21) {
+            (csd.get(csd.position() + 21).toInt() and 0x03) + 1
+        } else 4
+        var offset = 0
+        while (offset + lengthSize < size) {
+            var length = 0
+            for (k in 0 until lengthSize) length = (length shl 8) or (bytes[offset + k].toInt() and 255)
+            if (length <= 0) break
+            if (isIdrAt(offset + lengthSize)) return true
+            offset += lengthSize + length
+        }
+        return false
+    }
+
+    private fun containsAvcIdr(bytes: ByteArray, size: Int): Boolean {
         var offset = 0
         while (offset + 4 < size) {
             val length = ((bytes[offset].toInt() and 255) shl 24) or ((bytes[offset + 1].toInt() and 255) shl 16) or

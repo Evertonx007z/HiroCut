@@ -34,6 +34,7 @@ dependencies {
     implementation(libs.media3.transformer)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui)
+    implementation(libs.nextlib.media3ext)
     debugImplementation(libs.compose.tooling)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.compose.bom))

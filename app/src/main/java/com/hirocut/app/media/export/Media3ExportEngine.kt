@@ -312,7 +312,19 @@ class Media3ExportEngine(private val context: Context) {
             if (plan.spec.audioMime != null && (audios.single().getString(MediaFormat.KEY_MIME) != plan.spec.audioMime
                 || audios.single().int(MediaFormat.KEY_SAMPLE_RATE) != plan.spec.sampleRate
                 || audios.single().int(MediaFormat.KEY_CHANNEL_COUNT) != plan.spec.channels)) throw ExportFailure(ExportProblem.Verification)
-            if (video.int(MediaFormat.KEY_COLOR_TRANSFER) in listOf(MediaFormat.COLOR_TRANSFER_ST2084, MediaFormat.COLOR_TRANSFER_HLG)) throw ExportFailure(ExportProblem.Verification)
+            // HDR transfer in the output is only acceptable when the source
+            // itself was HDR and the stream was copied, never as a surprise
+            // conversion of an SDR source (or vice versa; the color match
+            // below also enforces equality when the source declares it).
+            val outTransfer = video.int(MediaFormat.KEY_COLOR_TRANSFER)
+            if (outTransfer in listOf(MediaFormat.COLOR_TRANSFER_ST2084, MediaFormat.COLOR_TRANSFER_HLG)
+                && outTransfer != plan.spec.colorTransfer) throw ExportFailure(ExportProblem.Verification)
+            // A stream-copied output must keep the exact source profile
+            // (e.g. HEVC Main 10 stays Main 10, not silently 8-bit).
+            if (videoCopied && plan.spec.videoProfile > 0) {
+                val outProfile = video.int(MediaFormat.KEY_PROFILE)
+                if (outProfile > 0 && outProfile != plan.spec.videoProfile) throw ExportFailure(ExportProblem.Verification)
+            }
             val videoDuration = video.long(MediaFormat.KEY_DURATION)
             if (videoDuration <= 0) throw ExportFailure(ExportProblem.Verification)
             if (plan.spec.audioMime != null) {

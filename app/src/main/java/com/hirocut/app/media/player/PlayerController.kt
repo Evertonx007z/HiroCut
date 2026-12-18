@@ -7,7 +7,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,7 +32,15 @@ data class PlaybackState(
 /** A single presentation clock drives every timeline, including optimistic scrub updates. */
 @UnstableApi
 class PlayerController(context: Context, scope: CoroutineScope) {
-    val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext).setUsePlatformDiagnostics(false).build()
+    private val appContext = context.applicationContext
+    // Hardware decoders first; the bundled FFmpeg (NextLib) renderer only takes
+    // tracks the device cannot decode, e.g. HEVC Main 10 on phones whose
+    // MediaCodec HEVC decoder is 8-bit Main only. If playback still fails,
+    // the player is rebuilt once with the FFmpeg renderer preferred.
+    var player: ExoPlayer = buildPlayer(preferSoftware = false)
+        private set
+    private var softwareForced = false
+    private var currentUri: String? = null
     private var released = false
     private var knownDurationMs = 0L
     private var pendingPosition: Long? = null
@@ -39,20 +49,65 @@ class PlayerController(context: Context, scope: CoroutineScope) {
     private val mutableState = MutableStateFlow(PlaybackState())
     val state = mutableState.asStateFlow()
 
-    init {
-        player.setVideoFrameMetadataListener { presentationTimeUs, _, _, _ -> frameTimeUs.set(presentationTimeUs) }
-        player.addListener(object : Player.Listener {
-            override fun onEvents(player: Player, events: Player.Events) { publish() }
-            override fun onPlayerError(error: PlaybackException) {
+    private val listener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) { publish() }
+        override fun onPlayerError(error: PlaybackException) {
+            if (!released && !softwareForced && currentUri != null) {
+                // The platform decoder claimed the track but failed at runtime.
+                // Retry once with the FFmpeg software decoder preferred, keeping
+                // position, speed and play intent.
+                val uri = currentUri!!
+                val position = pendingPosition ?: player.currentPosition.coerceAtLeast(0)
+                val speed = player.playbackParameters.speed
+                val playWhenReady = player.playWhenReady
+                rebuildPlayer(preferSoftware = true)
+                player.setMediaItem(MediaItem.fromUri(Uri.parse(uri)), position)
+                player.setPlaybackSpeed(speed)
+                player.playWhenReady = playWhenReady
+                player.prepare()
+                publish()
+            } else {
                 mutableState.value = mutableState.value.copy(failed = true, isBuffering = false, isPlaying = false)
             }
-        })
+        }
+    }
+
+    init {
+        attach(player)
         scope.launch {
             while (isActive) { publish(); delay(if (player.isPlaying) 16 else 66) }
         }
     }
+
+    private fun buildPlayer(preferSoftware: Boolean): ExoPlayer {
+        val renderersFactory = NextRenderersFactory(appContext)
+            .setExtensionRendererMode(
+                if (preferSoftware) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            )
+            .setEnableDecoderFallback(true)
+        return ExoPlayer.Builder(appContext, renderersFactory)
+            .setUsePlatformDiagnostics(false).build()
+    }
+
+    private fun attach(target: ExoPlayer) {
+        target.setVideoFrameMetadataListener { presentationTimeUs, _, _, _ -> frameTimeUs.set(presentationTimeUs) }
+        target.addListener(listener)
+    }
+
+    private fun rebuildPlayer(preferSoftware: Boolean) {
+        val old = player
+        old.removeListener(listener)
+        player = buildPlayer(preferSoftware)
+        softwareForced = preferSoftware
+        attach(player)
+        old.release()
+    }
     fun load(uri: String, positionMs: Long = 0, durationMs: Long = 0) {
         if (released) return
+        // A new source gets the hardware-first order again.
+        if (softwareForced) rebuildPlayer(preferSoftware = false)
+        currentUri = uri
         knownDurationMs = durationMs.coerceAtLeast(0)
         frameTimeUs.set(C.TIME_UNSET)
         pendingPosition = null
