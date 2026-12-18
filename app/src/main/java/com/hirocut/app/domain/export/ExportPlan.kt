@@ -44,13 +44,25 @@ object ExportPlanner {
         val segments = project.clips.map { clip ->
             val requestedStart = Math.multiplyExact(clip.inMs, 1000L)
             val requestedEnd = minOf(Math.multiplyExact(clip.outMs, 1000L), endOfVideo)
-            val candidateStart = keys.firstOrNull { it >= requestedStart }
-            val candidateEnd = (keys + endOfVideo).lastOrNull { it <= requestedEnd }
-            if ((mode == ExportMode.Fast || spec.streamCopyOnly) && (candidateStart == null || candidateEnd == null)) {
+            val inwardStart = keys.firstOrNull { it >= requestedStart }
+            val inwardEnd = (keys + endOfVideo).lastOrNull { it <= requestedEnd }
+            val inwardOk = inwardStart != null && inwardEnd != null && inwardEnd > inwardStart
+            val mustCopy = mode == ExportMode.Fast || spec.streamCopyOnly
+            // Inward snapping keeps the output inside the selection, but a
+            // short clip in a long-GOP source may contain fewer than two
+            // IDRs and form no range at all. Stream-copy modes then expand
+            // outward to the surrounding IDRs instead of failing; the
+            // requested vs actual ranges are shown for confirmation.
+            val candidateStart = if (inwardOk || !mustCopy) inwardStart
+                else keys.lastOrNull { it <= requestedStart } ?: keys.firstOrNull()
+            val candidateEnd = if (inwardOk || !mustCopy) inwardEnd
+                else keys.firstOrNull { it >= requestedEnd } ?: endOfVideo
+            if (mustCopy && (candidateStart == null || candidateEnd == null || candidateEnd <= candidateStart)) {
                 throw ExportFailure(ExportProblem.FastUnavailable)
             }
             val copy = (mode == ExportMode.Smart || mode == ExportMode.Hybrid || spec.streamCopyOnly) &&
-                candidateStart != null && candidateEnd != null && candidateEnd > candidateStart
+                candidateStart != null && candidateEnd != null && candidateEnd > candidateStart &&
+                (inwardOk || mustCopy)
             if ((mode == ExportMode.Smart || mode == ExportMode.Hybrid) && !copy && !spec.streamCopyOnly) {
                 ExportSegment(clip.id, clip.inMs, clip.outMs, requestedStart, requestedEnd, smartCopy = false)
             } else {

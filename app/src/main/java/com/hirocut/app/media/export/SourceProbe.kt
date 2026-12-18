@@ -132,31 +132,34 @@ class SourceProbe(private val context: Context) {
     private fun containsHevcIdr(format: MediaFormat, bytes: ByteArray, size: Int): Boolean {
         fun isIdrAt(offset: Int): Boolean =
             offset in 0 until size && ((bytes[offset].toInt() and 0x7E) shr 1) in 19..20
-        // Annex-B: 00 00 01 or 00 00 00 01 start codes.
-        var annexB = false
-        for (i in 0 until size - 3) {
-            if (bytes[i] == 0.toByte() && bytes[i + 1] == 0.toByte() && bytes[i + 2] == 1.toByte()) {
-                annexB = true
-                if (isIdrAt(i + 3)) return true
-            } else if (i + 4 < size && bytes[i] == 0.toByte() && bytes[i + 1] == 0.toByte()
-                && bytes[i + 2] == 0.toByte() && bytes[i + 3] == 1.toByte()) {
-                annexB = true
-                if (isIdrAt(i + 4)) return true
-            }
-        }
-        if (annexB) return false
-        // Length-prefixed: hvcC byte 21, low two bits are lengthSizeMinusOne.
+        // Length-prefixed first (the MP4 layout): hvcC byte 21, low two bits
+        // are lengthSizeMinusOne. The parse is only trusted when the NAL
+        // lengths tile the sample exactly; compressed payload bytes can
+        // contain 00 00 01 sequences that must not be read as start codes.
         val csd = format.getByteBuffer("csd-0")?.duplicate()
         val lengthSize = if (csd != null && csd.remaining() > 21) {
             (csd.get(csd.position() + 21).toInt() and 0x03) + 1
         } else 4
         var offset = 0
-        while (offset + lengthSize < size) {
+        var foundIdr = false
+        var tiled = size > lengthSize
+        while (tiled && offset < size) {
+            if (offset + lengthSize > size) { tiled = false; break }
             var length = 0
             for (k in 0 until lengthSize) length = (length shl 8) or (bytes[offset + k].toInt() and 255)
-            if (length <= 0) break
-            if (isIdrAt(offset + lengthSize)) return true
+            if (length <= 0 || offset + lengthSize + length > size) { tiled = false; break }
+            if (isIdrAt(offset + lengthSize)) foundIdr = true
             offset += lengthSize + length
+        }
+        if (tiled && offset == size) return foundIdr
+        // Annex-B fallback: 00 00 01 or 00 00 00 01 start codes.
+        for (i in 0 until size - 3) {
+            if (bytes[i] == 0.toByte() && bytes[i + 1] == 0.toByte() && bytes[i + 2] == 1.toByte()) {
+                if (isIdrAt(i + 3)) return true
+            } else if (i + 4 < size && bytes[i] == 0.toByte() && bytes[i + 1] == 0.toByte()
+                && bytes[i + 2] == 0.toByte() && bytes[i + 3] == 1.toByte()) {
+                if (isIdrAt(i + 4)) return true
+            }
         }
         return false
     }
