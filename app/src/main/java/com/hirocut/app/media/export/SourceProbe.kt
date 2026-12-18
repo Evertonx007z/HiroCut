@@ -126,12 +126,16 @@ class SourceProbe(private val context: Context) {
     /**
      * HEVC samples in MP4 are length-prefixed NAL units (length size from the
      * hvcC record in csd-0, usually 4 bytes); Annex-B start codes are also
-     * accepted. Only IDR pictures (NAL types 19/20) count as safe copy starts:
-     * BLA/CRA are IRAP but may reference pictures before the cut (open GOP).
+     * accepted. Any IRAP picture (NAL types 16-21: BLA, IDR, CRA) counts as
+     * a copy start. x265 open-GOP encodes use CRA keyframes almost
+     * exclusively, so IDR-only detection finds almost no boundaries. The
+     * RASL pictures leading a CRA present before it and are dropped by the
+     * copy engine's timestamp filter, which is exactly how a decoder
+     * starting at the CRA treats them.
      */
     private fun containsHevcIdr(format: MediaFormat, bytes: ByteArray, size: Int): Boolean {
         fun isIdrAt(offset: Int): Boolean =
-            offset in 0 until size && ((bytes[offset].toInt() and 0x7E) shr 1) in 19..20
+            offset in 0 until size && ((bytes[offset].toInt() and 0x7E) shr 1) in 16..21
         // Length-prefixed first (the MP4 layout): hvcC byte 21, low two bits
         // are lengthSizeMinusOne. The parse is only trusted when the NAL
         // lengths tile the sample exactly; compressed payload bytes can
