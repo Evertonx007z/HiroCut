@@ -237,7 +237,10 @@ class EditorViewModel(application: Application, private val savedState: SavedSta
         if (exports.state.value.locked) return
         playback.pause()
         val now = System.nanoTime()
-        val issueSeek = now - lastPreviewSeekNs >= 33_000_000L
+        // At most ~5 scrubbing seeks per second, and none while the previous
+        // one is still buffering: exact-frame seeks at 30/s were the main
+        // source of drag lag with software decoding.
+        val issueSeek = now - lastPreviewSeekNs >= 200_000_000L && !playback.state.value.isBuffering
         if (issueSeek) lastPreviewSeekNs = now
         playback.previewSeek(positionMs, issueSeek)
     }

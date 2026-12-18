@@ -56,6 +56,13 @@ fun RangeTimeline(
         var dragEdge: Boundary? by remember(clip.id) { mutableStateOf(null) }
         var dragX by remember(clip.id) { mutableFloatStateOf(0f) }
         var lastSeekX by remember(clip.id) { mutableFloatStateOf(0f) }
+        // The handle follows the finger from local state; the ViewModel (and
+        // with it the whole track list recomposition) is only updated at a
+        // throttled rate and once more with the final value on release.
+        var dragTimeMs by remember(clip.id) { mutableLongStateOf(0L) }
+        var lastCommitNs by remember(clip.id) { mutableLongStateOf(0L) }
+        val effectiveInMs = if (dragEdge == Boundary.In) dragTimeMs.coerceIn(0, clip.outMs - 1) else clip.inMs
+        val effectiveOutMs = if (dragEdge == Boundary.Out) dragTimeMs.coerceIn(clip.inMs + 1, durationMs) else clip.outMs
         // Resolve overlap from the actual pointer position, rather than letting one handle cover the other.
         Box(Modifier.fillMaxSize()
             .pointerInput(durationMs, trackWidth) {
@@ -73,6 +80,8 @@ fun RangeTimeline(
                         dragEdge = nearest.takeIf { abs(point.x - nearestX) <= inset }
                         dragX = nearestX - inset
                         lastSeekX = point.x
+                        dragTimeMs = if (nearest == Boundary.In) current.inMs else current.outMs
+                        lastCommitNs = 0L
                         if (dragEdge != null) latestBegin(nearest) else latestSeek(timeAt(point.x))
                     },
                     onHorizontalDrag = { change, delta ->
@@ -80,10 +89,20 @@ fun RangeTimeline(
                         val boundary = dragEdge
                         if (boundary != null) {
                             dragX += delta
-                            latestDrag(boundary, TimelineTime.position(dragX / trackWidth, durationMs))
+                            dragTimeMs = TimelineTime.position(dragX / trackWidth, durationMs)
+                            val now = System.nanoTime()
+                            if (now - lastCommitNs >= 120_000_000L) {
+                                lastCommitNs = now
+                                latestDrag(boundary, dragTimeMs)
+                            }
                         } else { lastSeekX = change.position.x; latestSeek(timeAt(lastSeekX)) }
                     },
-                    onDragEnd = { if (dragEdge != null) latestFinish() else latestSeekFinished(timeAt(lastSeekX)); dragEdge = null },
+                    onDragEnd = {
+                        val boundary = dragEdge
+                        if (boundary != null) { latestDrag(boundary, dragTimeMs); latestFinish() }
+                        else latestSeekFinished(timeAt(lastSeekX))
+                        dragEdge = null
+                    },
                     onDragCancel = { if (dragEdge != null) latestCancel(); dragEdge = null },
                 )
             }) {
@@ -91,8 +110,8 @@ fun RangeTimeline(
             val y = size.height / 2
             val top = y - 16.dp.toPx()
             drawRoundRect(muted, Offset(inset, top), Size(trackWidth, 32.dp.toPx()), androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()))
-            val start = inset + TimelineTime.fraction(clip.inMs, durationMs) * trackWidth
-            val end = inset + TimelineTime.fraction(clip.outMs, durationMs) * trackWidth
+            val start = inset + TimelineTime.fraction(effectiveInMs, durationMs) * trackWidth
+            val end = inset + TimelineTime.fraction(effectiveOutMs, durationMs) * trackWidth
             drawRect(primary.copy(alpha = if (selected) .65f else .3f), Offset(start, top), Size((end - start).coerceAtLeast(1f), 32.dp.toPx()))
             for (i in 0..10) {
                 val x = inset + trackWidth * i / 10
@@ -102,7 +121,7 @@ fun RangeTimeline(
             drawLine(pointerColor, Offset(playhead, 4.dp.toPx()), Offset(playhead, size.height - 4.dp.toPx()), 2.dp.toPx())
         }
         Boundary.entries.forEach { boundary ->
-            val value = if (boundary == Boundary.In) clip.inMs else clip.outMs
+            val value = if (boundary == Boundary.In) effectiveInMs else effectiveOutMs
             val fraction = TimelineTime.fraction(value, durationMs)
             val description = stringResource(if (boundary == Boundary.In) R.string.in_handle else R.string.out_handle,
                 TimelineTime.format(value))

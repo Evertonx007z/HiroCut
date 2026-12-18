@@ -6,6 +6,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.SeekParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -124,7 +125,12 @@ class PlayerController(context: Context, scope: CoroutineScope) {
         }
         publish()
     }
-    fun seek(positionMs: Long) = previewSeek(positionMs, performSeek = true)
+    fun seek(positionMs: Long) {
+        if (released) return
+        // Released/final seeks are exact; only scrubbing seeks are approximate.
+        player.setSeekParameters(SeekParameters.EXACT)
+        previewSeek(positionMs, performSeek = true)
+    }
     fun previewSeek(positionMs: Long, performSeek: Boolean) {
         if (released) return
         val duration = knownDurationMs.takeIf { it > 0 } ?: player.duration.coerceAtLeast(0)
@@ -132,7 +138,14 @@ class PlayerController(context: Context, scope: CoroutineScope) {
         pendingPosition = target
         pendingDeadlineNs = System.nanoTime() + 350_000_000
         mutableState.value = mutableState.value.copy(positionMs = target)
-        if (performSeek) player.seekTo(target)
+        if (performSeek) {
+            // Scrubbing seeks land on the nearest keyframe instead of decoding
+            // forward from it to the exact frame. With software decoding
+            // (HEVC Main 10) exact seeks during a drag saturate the CPU and
+            // make the whole UI heavy; the exact seek happens on release.
+            player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            player.seekTo(target)
+        }
     }
     fun currentFrameMs(): Long? {
         val time = frameTimeUs.get()
