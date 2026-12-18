@@ -1,6 +1,6 @@
 name: Android (manual)
 
-# Debug builds only. Cloud builds are opt-in.
+# Debug builds only. No tests. Cloud builds are opt-in.
 on:
   workflow_dispatch:
 
@@ -50,7 +50,6 @@ jobs:
           name: hirocut-build
           path: |
             app/build/outputs/apk/debug/*.apk
-            app/build/reports/tests/testDebugUnitTest/
             app/build/reports/lint-results-debug.*
           if-no-files-found: error
           retention-days: 14
